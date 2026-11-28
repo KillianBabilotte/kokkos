@@ -68,3 +68,84 @@ TEST(TEST_CATEGORY, view_required_span_size) {
   test_required_span_size_layout<Kokkos::LayoutLeft>();
   test_required_span_size_layout<Kokkos::LayoutRight>();
 }
+
+namespace {
+
+using ExplicitAlignmentTraits =
+    Kokkos::MemoryTraits<Kokkos::Unmanaged | Kokkos::Aligned, 128>;
+using ExplicitAlignmentView =
+    Kokkos::View<int*, Kokkos::HostSpace, ExplicitAlignmentTraits>;
+
+static_assert(sizeof(ExplicitAlignmentView::data_handle_type) == sizeof(int*));
+static_assert(std::is_same_v<ExplicitAlignmentView::pointer_type, int*>);
+static_assert(!std::is_constructible_v<ExplicitAlignmentView,
+                                       Kokkos::View<int*, Kokkos::HostSpace>>);
+
+}  // namespace
+
+TEST(TEST_CATEGORY, view_explicit_memory_alignment) {
+  alignas(128) int values[8]{};
+  ExplicitAlignmentView view(values, 8);
+  EXPECT_EQ(view.data(), values);
+  EXPECT_EQ(view.span(), 8u);
+
+  using ExecutionSpace = std::conditional_t<
+      std::is_same_v<typename TEST_EXECSPACE::memory_space, Kokkos::HostSpace>,
+      TEST_EXECSPACE, Kokkos::DefaultHostExecutionSpace>;
+  ExecutionSpace exec;
+  Kokkos::parallel_for(
+      "explicit alignment", Kokkos::RangePolicy(exec, 0, 8),
+      KOKKOS_LAMBDA(int i) { view(i) = i; });
+  exec.fence();
+
+  ExplicitAlignmentView::const_type read_only = view;
+  EXPECT_EQ(read_only(3), 3);
+  using WeakerTraits =
+      Kokkos::MemoryTraits<Kokkos::Unmanaged | Kokkos::Aligned, 64>;
+  Kokkos::View<const int*, Kokkos::HostSpace, WeakerTraits> weaker = view;
+  EXPECT_EQ(weaker(4), 4);
+  static_assert(!std::is_constructible_v<ExplicitAlignmentView::const_type,
+                                         decltype(weaker)>);
+
+  using PlainTraits = Kokkos::MemoryTraits<Kokkos::Unmanaged>;
+  Kokkos::View<const int*, Kokkos::HostSpace, PlainTraits> plain = view;
+  EXPECT_EQ(plain(2), 2);
+  auto slice = Kokkos::subview(view, Kokkos::pair{1, 5});
+  static_assert(!decltype(slice)::memory_traits::is_aligned);
+  static_assert(decltype(slice)::memory_traits::is_unmanaged);
+  EXPECT_EQ(slice.data(), values + 1);
+  EXPECT_EQ(slice(0), 1);
+  auto mdspan_slice = Kokkos::submdspan(view.to_mdspan(), Kokkos::pair{1, 5});
+  EXPECT_EQ(mdspan_slice.data_handle(), values + 1);
+
+  using AtomicTraits =
+      Kokkos::MemoryTraits<Kokkos::Unmanaged | Kokkos::Aligned | Kokkos::Atomic,
+                           128>;
+  Kokkos::View<int*, Kokkos::HostSpace, AtomicTraits> atomic(values, 8);
+  atomic(2) += 5;
+  EXPECT_EQ(view(2), 7);
+  auto atomic_slice = Kokkos::subview(atomic, Kokkos::pair{1, 5});
+  static_assert(decltype(atomic_slice)::memory_traits::is_atomic);
+  static_assert(!decltype(atomic_slice)::memory_traits::is_aligned);
+  EXPECT_EQ(int(atomic_slice(1)), 7);
+
+  Kokkos::deep_copy(view, 9);
+  EXPECT_EQ(values[0], 9);
+  EXPECT_EQ(values[7], 9);
+
+  ExplicitAlignmentView empty(nullptr, 0);
+  EXPECT_EQ(empty.data(), nullptr);
+}
+
+#if (defined(KOKKOS_ENABLE_DEBUG) ||               \
+     defined(KOKKOS_ENABLE_DEBUG_BOUNDS_CHECK)) && \
+    GTEST_HAS_DEATH_TEST
+TEST(TEST_CATEGORY_DEATH, view_explicit_memory_alignment_rejects_bad_pointer) {
+  alignas(128) int values[8]{};
+  EXPECT_DEATH({ ExplicitAlignmentView view(values + 1, 7); },
+               "pointer does not satisfy MemoryTraits alignment");
+  ExplicitAlignmentView view(values, 8);
+  EXPECT_DEATH(view.assign_data(values + 1),
+               "pointer does not satisfy MemoryTraits alignment");
+}
+#endif

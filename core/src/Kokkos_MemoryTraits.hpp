@@ -12,6 +12,8 @@ static_assert(false,
 #include <impl/Kokkos_Traits.hpp>
 #include <Kokkos_BitManipulation.hpp>
 
+#include <cstddef>
+
 //----------------------------------------------------------------------------
 
 namespace Kokkos {
@@ -32,12 +34,15 @@ enum MemoryTraitsFlags {
   Aligned      = 0x10
 };
 
-template <unsigned T = 0>
+// Alignment is an optional guarantee, in bytes, for a pointer supplied
+// to an unmanaged View. Zero preserves the behavior of the original flags.
+template <unsigned T = 0, std::size_t Alignment = 0>
 struct MemoryTraits {
   //! Tag this class as a kokkos memory traits:
-  using memory_traits = MemoryTraits<T>;
+  using memory_traits = MemoryTraits<T, Alignment>;
 
-  static constexpr unsigned impl_value = T;
+  static constexpr unsigned impl_value   = T;
+  static constexpr std::size_t alignment = Alignment;
 
   static constexpr bool is_unmanaged =
       (unsigned(0) != (T & unsigned(Kokkos::Unmanaged)));
@@ -49,6 +54,11 @@ struct MemoryTraits {
       (unsigned(0) != (T & unsigned(Kokkos::Restrict)));
   static constexpr bool is_aligned =
       (unsigned(0) != (T & unsigned(Kokkos::Aligned)));
+
+  static_assert(Alignment == 0 ||
+                    (is_aligned && is_unmanaged && has_single_bit(Alignment)),
+                "Explicit View alignment must be a power of two and requires "
+                "the Aligned and Unmanaged memory traits");
 };
 
 }  // namespace Kokkos

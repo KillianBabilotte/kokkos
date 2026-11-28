@@ -14,6 +14,9 @@ static_assert(false,
 #include <Kokkos_Core_fwd.hpp>
 #include <desul/atomics.hpp>
 
+#include <cstdint>
+#include <memory>
+
 namespace Kokkos {
 
 // For now use the accessors in Impl namespace, as an
@@ -274,6 +277,9 @@ struct AtomicAccessorRelaxed {
 //============= Reference Counted Accessor and DataHandle =============
 //=====================================================================
 
+template <class ElementType, size_t Alignment>
+class AlignedDataHandle;
+
 template <class ElementType, class MemorySpace>
 class ReferenceCountedDataHandle {
  public:
@@ -302,6 +308,12 @@ class ReferenceCountedDataHandle {
                 OtherElementType (*)[], value_type (*)[]>>>
   KOKKOS_FUNCTION ReferenceCountedDataHandle(OtherElementType* ptr)
       : m_tracker(), m_handle(ptr) {}
+
+  template <class OtherElementType, size_t Alignment>
+    requires(std::is_convertible_v<OtherElementType (*)[], value_type (*)[]>)
+  KOKKOS_FUNCTION ReferenceCountedDataHandle(
+      AlignedDataHandle<OtherElementType, Alignment> handle)
+      : ReferenceCountedDataHandle(handle.get()) {}
 
   // subview ctor
   template <class OtherElementType,
@@ -518,11 +530,91 @@ using CheckedReferenceCountedRelaxedAtomicAccessor = SpaceAwareAccessor<
     ReferenceCountedAccessor<MemorySpace,
                              AtomicAccessorRelaxed<ElementType, MemoryScope>>>;
 
+// Validate raw pointers at the handle boundary, including View construction,
+// mdspan conversion and assign_data. The handle stores only the pointer.
+template <class ElementType, size_t Alignment>
+class AlignedDataHandle {
+ public:
+  KOKKOS_DEFAULTED_FUNCTION constexpr AlignedDataHandle() = default;
+
+  KOKKOS_FUNCTION constexpr AlignedDataHandle(ElementType* ptr) : m_ptr(ptr) {
+#if defined(KOKKOS_ENABLE_DEBUG) || defined(KOKKOS_ENABLE_DEBUG_BOUNDS_CHECK)
+    if (ptr && reinterpret_cast<std::uintptr_t>(ptr) % Alignment != 0) {
+      Kokkos::abort(
+          "Kokkos::View pointer does not satisfy MemoryTraits alignment");
+    }
+#endif
+  }
+
+  template <class OtherElementType, size_t OtherAlignment>
+    requires(std::is_convertible_v<OtherElementType (*)[], ElementType (*)[]> &&
+             OtherAlignment % Alignment == 0)
+  KOKKOS_FUNCTION constexpr AlignedDataHandle(
+      AlignedDataHandle<OtherElementType, OtherAlignment> other)
+      : m_ptr(other.get()) {}
+
+  KOKKOS_FUNCTION constexpr ElementType* get() const noexcept { return m_ptr; }
+  KOKKOS_FUNCTION constexpr operator ElementType*() const noexcept {
+    return get();
+  }
+
+ private:
+  ElementType* m_ptr = nullptr;
+};
+
+template <class ElementType, size_t Alignment>
+KOKKOS_INLINE_FUNCTION constexpr ElementType* ptr_from_data_handle(
+    const AlignedDataHandle<ElementType, Alignment>& handle) {
+  return handle.get();
+}
+
+template <class NestedAccessor, class MemTraits>
+struct AlignedAccessor : NestedAccessor {
+  using element_type = typename NestedAccessor::element_type;
+  using reference    = typename NestedAccessor::reference;
+  using data_handle_type =
+      AlignedDataHandle<element_type, MemTraits::alignment>;
+  // An arbitrary slice can offset the pointer by less than the alignment.
+  using offset_policy = typename NestedAccessor::offset_policy;
+
+  KOKKOS_INLINE_FUNCTION static constexpr auto impl_memory_traits() {
+    return MemTraits{};
+  }
+
+  KOKKOS_DEFAULTED_FUNCTION constexpr AlignedAccessor() = default;
+
+  template <class OtherAccessor, class OtherTraits>
+    requires(OtherTraits::alignment % MemTraits::alignment == 0 &&
+             std::is_constructible_v<NestedAccessor, const OtherAccessor&>)
+  KOKKOS_FUNCTION constexpr AlignedAccessor(
+      const AlignedAccessor<OtherAccessor, OtherTraits>& other)
+      : NestedAccessor(static_cast<const OtherAccessor&>(other)) {}
+
+  KOKKOS_FUNCTION constexpr reference access(data_handle_type p,
+                                             size_t i) const {
+    auto* ptr = p.get();
+    KOKKOS_IF_ON_HOST((if (!std::is_constant_evaluated()) {
+      // Some standard libraries reject volatile pointers in assume_aligned.
+      using non_volatile_type = std::remove_volatile_t<element_type>;
+      ptr                     = std::assume_aligned<MemTraits::alignment>(
+          const_cast<non_volatile_type*>(ptr));
+    }))
+    return NestedAccessor::access(ptr, i);
+  }
+};
+
 // Implements the deduction of accessors from ElementType, Space, and MemTraits
 template <class ElementType, class Space, class MemTraits>
 struct ViewArgsToAccessor {
  private:
-  using memory_space = typename Space::memory_space;
+  using memory_space                = typename Space::memory_space;
+  static constexpr size_t alignment = [] {
+    if constexpr (requires { MemTraits::alignment; }) {
+      return MemTraits::alignment;
+    } else {
+      return size_t{0};
+    }
+  }();
 
   KOKKOS_FUNCTION
   constexpr static auto impl_type()
@@ -542,7 +634,19 @@ struct ViewArgsToAccessor {
 
   KOKKOS_FUNCTION
   constexpr static auto impl_type()
-    requires(MemTraits::is_unmanaged && !MemTraits::is_atomic)
+    requires(alignment != 0 && MemTraits::is_unmanaged)
+  {
+    using nested_accessor =
+        std::conditional_t<MemTraits::is_atomic,
+                           AtomicAccessorRelaxed<ElementType>,
+                           default_accessor<ElementType>>;
+    return std::type_identity<SpaceAwareAccessor<
+        memory_space, AlignedAccessor<nested_accessor, MemTraits>>>();
+  }
+
+  KOKKOS_FUNCTION
+  constexpr static auto impl_type()
+    requires(alignment == 0 && MemTraits::is_unmanaged && !MemTraits::is_atomic)
   {
     return std::type_identity<
         SpaceAwareAccessor<memory_space, default_accessor<ElementType>>>();
@@ -550,7 +654,7 @@ struct ViewArgsToAccessor {
 
   KOKKOS_FUNCTION
   constexpr static auto impl_type()
-    requires(MemTraits::is_unmanaged && MemTraits::is_atomic)
+    requires(alignment == 0 && MemTraits::is_unmanaged && MemTraits::is_atomic)
   {
     return std::type_identity<
         CheckedRelaxedAtomicAccessor<ElementType, memory_space>>();

@@ -12,10 +12,19 @@
 
 #include <iomanip>
 #include <iostream>
+#include <new>
 #include <sstream>
 
 namespace Kokkos {
 namespace Impl {
+
+std::size_t cache_line_alignment() {
+#ifdef __cpp_lib_hardware_interference_size
+  return std::hardware_destructive_interference_size;
+#else
+  return MEMORY_ALIGNMENT;
+#endif
+}
 
 #ifdef KOKKOS_ENABLE_DEBUG
 bool SharedAllocationRecord<void, void>::is_sane(
@@ -142,11 +151,19 @@ SharedAllocationRecord<void, void>::SharedAllocationRecord(
 #ifdef KOKKOS_ENABLE_DEBUG
     SharedAllocationRecord<void, void>* arg_root,
 #endif
-    SharedAllocationHeader* arg_alloc_ptr, size_t arg_alloc_size,
+    SharedAllocationHeader* arg_alloc_ptr, SharedAllocationLayout layout,
     SharedAllocationRecord<void, void>::function_type arg_dealloc,
     const std::string& label)
-    : m_alloc_ptr(arg_alloc_ptr),
-      m_alloc_size(arg_alloc_size),
+    : m_raw_ptr(arg_alloc_ptr),
+      m_raw_size(layout.allocation_size()),
+      m_alloc_ptr([&] {
+        if (layout.alignment == 1) return arg_alloc_ptr;
+        const auto payload  = reinterpret_cast<uintptr_t>(arg_alloc_ptr + 1);
+        const size_t offset = -payload & (layout.alignment - 1);
+        return reinterpret_cast<SharedAllocationHeader*>(
+            reinterpret_cast<char*>(arg_alloc_ptr) + offset);
+      }()),
+      m_alloc_size(sizeof(SharedAllocationHeader) + layout.payload_size),
       m_dealloc(arg_dealloc)
 #ifdef KOKKOS_ENABLE_DEBUG
       ,

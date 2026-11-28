@@ -15,6 +15,7 @@ namespace Impl {
 struct SequentialHostInit_t {};
 struct WithoutInitializing_t {};
 struct AllowPadding_t {};
+struct CacheLineAligned_t {};
 
 // FIXME: AccessorArg_t needs to be templated
 // This really needs to be templated on the argument type
@@ -57,6 +58,9 @@ struct is_view_ctor_property<SequentialHostInit_t> : public std::true_type {};
 
 template <>
 struct is_view_ctor_property<WithoutInitializing_t> : public std::true_type {};
+
+template <>
+struct is_view_ctor_property<CacheLineAligned_t> : public std::true_type {};
 
 template <>
 struct is_view_ctor_property<AllowPadding_t> : public std::true_type {};
@@ -104,6 +108,7 @@ struct ViewCtorProp<void, CommonViewAllocProp<T>> {
 /* Property flags have constexpr value */
 template <typename P>
 struct ViewCtorProp<std::enable_if_t<std::is_same_v<P, AllowPadding_t> ||
+                                     std::is_same_v<P, CacheLineAligned_t> ||
                                      std::is_same_v<P, WithoutInitializing_t> ||
                                      std::is_same_v<P, SequentialHostInit_t>>,
                     P> {
@@ -222,6 +227,10 @@ struct ViewCtorProp : public ViewCtorProp<void, P>... {
       Kokkos::Impl::has_type<std::string, P...>::value;
   static constexpr bool allow_padding =
       Kokkos::Impl::has_type<AllowPadding_t, P...>::value;
+  static constexpr bool cache_line_aligned =
+      Kokkos::Impl::has_type<CacheLineAligned_t, P...>::value;
+  static_assert(!cache_line_aligned || !has_pointer,
+                "CacheLineAligned requires a managed allocation");
   static constexpr bool initialize =
       !Kokkos::Impl::has_type<WithoutInitializing_t, P...>::value;
   static constexpr bool sequential_host_init =
@@ -446,6 +455,8 @@ inline constexpr Kokkos::Impl::SequentialHostInit_t SequentialHostInit{};
 
 inline constexpr Kokkos::Impl::WithoutInitializing_t WithoutInitializing{};
 
+inline constexpr Kokkos::Impl::CacheLineAligned_t CacheLineAligned{};
+
 inline constexpr Kokkos::Impl::AllowPadding_t AllowPadding{};
 
 /** \brief  Create View allocation parameter bundle from argument list.
@@ -455,8 +466,11 @@ inline constexpr Kokkos::Impl::AllowPadding_t AllowPadding{};
  *    2) memory space instance of the View::memory_space type
  *    3) execution space instance compatible with the View::memory_space
  *    4) Kokkos::WithoutInitializing to bypass initialization
- *    4) Kokkos::AllowPadding to allow allocation to pad dimensions for memory
+ *    5) Kokkos::AllowPadding to allow allocation to pad dimensions for memory
  * alignment
+ *    6) Kokkos::CacheLineAligned to align the start of the allocation to the
+ * host destructive interference size (Kokkos memory alignment if unavailable).
+ * This property applies only to the requested allocation and preserves strides.
  */
 template <class... Args>
 auto view_alloc(Args &&...args) {

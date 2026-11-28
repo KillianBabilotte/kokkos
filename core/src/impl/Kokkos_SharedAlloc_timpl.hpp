@@ -21,33 +21,32 @@ namespace Impl {
 // NOLINTBEGIN(bugprone-exception-escape)
 template <class MemorySpace>
 SharedAllocationRecordCommon<MemorySpace>::~SharedAllocationRecordCommon() {
-  auto alloc_ptr  = SharedAllocationRecord<void, void>::m_alloc_ptr;
-  auto alloc_size = SharedAllocationRecord<void, void>::m_alloc_size;
+  auto alloc_ptr  = this->m_raw_ptr;
+  auto alloc_size = this->m_raw_size;
   auto label      = SharedAllocationRecord<void, void>::m_label;
-  m_space.deallocate(label.c_str(), alloc_ptr, alloc_size,
-                     alloc_size - sizeof(SharedAllocationHeader));
+  m_space.deallocate(label.c_str(), alloc_ptr, alloc_size, this->size());
 }
 template <class MemorySpace>
 HostInaccessibleSharedAllocationRecordCommon<
     MemorySpace>::~HostInaccessibleSharedAllocationRecordCommon() {
-  auto alloc_ptr  = SharedAllocationRecord<void, void>::m_alloc_ptr;
-  auto alloc_size = SharedAllocationRecord<void, void>::m_alloc_size;
+  auto alloc_ptr  = this->m_raw_ptr;
+  auto alloc_size = this->m_raw_size;
   auto label      = SharedAllocationRecord<void, void>::m_label;
-  m_space.deallocate(label.c_str(), alloc_ptr, alloc_size,
-                     alloc_size - sizeof(SharedAllocationHeader));
+  m_space.deallocate(label.c_str(), alloc_ptr, alloc_size, this->size());
 }
 // NOLINTEND(bugprone-exception-escape)
 
 template <class MemorySpace>
 SharedAllocationRecordCommon<MemorySpace>::SharedAllocationRecordCommon(
-    MemorySpace const& space, std::string const& label, std::size_t alloc_size,
+    MemorySpace const& space, std::string const& label,
+    SharedAllocationLayout layout,
     SharedAllocationRecord<void, void>::function_type dealloc)
     : SharedAllocationRecord<void, void>(
 #ifdef KOKKOS_ENABLE_DEBUG
           &s_root_record,
 #endif
-          checked_allocation_with_header(space, label, alloc_size),
-          sizeof(SharedAllocationHeader) + alloc_size, dealloc, label),
+          checked_allocation_with_header(space, label, layout), layout, dealloc,
+          label),
       m_space(space) {
   auto& header = *SharedAllocationRecord<void, void>::m_alloc_ptr;
   fill_host_accessible_header_info(this, header, label);
@@ -57,14 +56,14 @@ template <class MemorySpace>
 HostInaccessibleSharedAllocationRecordCommon<MemorySpace>::
     HostInaccessibleSharedAllocationRecordCommon(
         MemorySpace const& space, std::string const& label,
-        std::size_t alloc_size,
+        SharedAllocationLayout layout,
         SharedAllocationRecord<void, void>::function_type dealloc)
     : SharedAllocationRecord<void, void>(
 #ifdef KOKKOS_ENABLE_DEBUG
           &s_root_record,
 #endif
-          checked_allocation_with_header(space, label, alloc_size),
-          sizeof(SharedAllocationHeader) + alloc_size, dealloc, label),
+          checked_allocation_with_header(space, label, layout), layout, dealloc,
+          label),
       m_space(space) {
   SharedAllocationHeader header;
 

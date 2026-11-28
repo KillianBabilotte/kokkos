@@ -379,7 +379,8 @@ class BasicView {
               std::make_optional(
                   Impl::get_property<Impl::ExecutionSpaceTag>(prop_copy)),
               std::bool_constant<alloc_prop::initialize>(),
-              std::bool_constant<alloc_prop::sequential_host_init>())};
+              std::bool_constant<alloc_prop::sequential_host_init>(),
+              std::bool_constant<alloc_prop::cache_line_aligned>())};
     } else {
       return data_handle_type{
           Impl::make_shared_allocation_record<storage_value_type>(
@@ -387,7 +388,8 @@ class BasicView {
               Impl::get_property<Impl::MemorySpaceTag>(prop_copy),
               std::optional<execution_space>{},
               std::bool_constant<alloc_prop::initialize>(),
-              std::bool_constant<alloc_prop::sequential_host_init>())};
+              std::bool_constant<alloc_prop::sequential_host_init>(),
+              std::bool_constant<alloc_prop::cache_line_aligned>())};
     }
   }
 

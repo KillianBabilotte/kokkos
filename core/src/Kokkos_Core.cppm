@@ -128,6 +128,7 @@ export {
   using ::Kokkos::view_wrap;
   using ::Kokkos::ViewAllocateWithoutInitializing;
   using ::Kokkos::ViewTraits;
+  using ::Kokkos::CacheLineAligned;
   using ::Kokkos::WithoutInitializing;
   namespace Experimental {
   using ::Kokkos::Experimental::Accessor;

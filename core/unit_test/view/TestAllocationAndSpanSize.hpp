@@ -9,6 +9,8 @@ import kokkos.core_impl;
 #include <Kokkos_Core.hpp>
 #endif
 
+#include <cstdint>
+
 #include <gtest/gtest.h>
 
 template <class ViewT, std::integral... Sizes>
@@ -67,4 +69,43 @@ void test_required_span_size_layout() {
 TEST(TEST_CATEGORY, view_required_span_size) {
   test_required_span_size_layout<Kokkos::LayoutLeft>();
   test_required_span_size_layout<Kokkos::LayoutRight>();
+}
+
+TEST(TEST_CATEGORY, view_cache_line_aligned) {
+  using View = Kokkos::View<int**, TEST_EXECSPACE>;
+  TEST_EXECSPACE exec;
+  auto props = Kokkos::view_alloc(exec, Kokkos::CacheLineAligned, "aligned");
+  View view(props, 7, 11);
+  const auto alignment = Kokkos::Impl::cache_line_alignment();
+  EXPECT_EQ(reinterpret_cast<uintptr_t>(view.data()) % alignment, 0u);
+  EXPECT_EQ(view.data_handle().get_record()->data(), view.data());
+  EXPECT_EQ(view.span(), 77u);
+  auto row  = Kokkos::subview(view, 1, Kokkos::ALL);
+  view      = View{};
+  auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, row);
+  for (int i = 0; i < 11; ++i) EXPECT_EQ(host(i), 0);
+  View empty(props, 0, 11);
+  EXPECT_EQ(empty.size(), 0u);
+}
+
+TEST(TEST_CATEGORY, cache_line_aligned_view_element_lifetime) {
+  struct Element {
+    Element* constructed_at = this;
+    int* destroyed          = nullptr;
+    ~Element() {
+      if (destroyed) ++*destroyed;
+    }
+  };
+  int destroyed = 0;
+  {
+    Kokkos::View<Element*, Kokkos::HostSpace> view(
+        Kokkos::view_alloc(Kokkos::CacheLineAligned, Kokkos::SequentialHostInit,
+                           "element lifetime"),
+        5);
+    for (int i = 0; i < 5; ++i) {
+      EXPECT_EQ(view(i).constructed_at, &view(i));
+      view(i).destroyed = &destroyed;
+    }
+  }
+  EXPECT_EQ(destroyed, 5);
 }

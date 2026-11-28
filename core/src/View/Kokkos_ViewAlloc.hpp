@@ -10,6 +10,8 @@ static_assert(false,
 #ifndef KOKKOS_VIEW_ALLOC_HPP
 #define KOKKOS_VIEW_ALLOC_HPP
 
+#include <algorithm>
+#include <limits>
 #include <cstring>
 #include <new>
 #include <type_traits>
@@ -217,12 +219,13 @@ struct ViewValueFunctorSequentialHostInit {
 };
 
 template <class ElementType, class MemorySpace, class ExecutionSpace,
-          bool Initialize, bool SequentialInit>
+          bool Initialize, bool SequentialInit, bool CacheLineAligned = false>
 Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
     const size_t& required_span_size, std::string_view label,
     const MemorySpace& memory_space,
     const std::optional<ExecutionSpace> exec_space,
-    std::bool_constant<Initialize>, std::bool_constant<SequentialInit>) {
+    std::bool_constant<Initialize>, std::bool_constant<SequentialInit>,
+    std::bool_constant<CacheLineAligned> = {}) {
   static_assert(SpaceAccessibility<ExecutionSpace, MemorySpace>::accessible);
 
   // Use this for constructing and destroying the view
@@ -240,14 +243,28 @@ Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
 
   // Calculate the total size of the memory, in bytes, and make sure it is
   // byte-aligned
+  size_t alignment = 1;
+  if constexpr (CacheLineAligned) {
+    if (required_span_size) {
+      alignment = std::max(cache_line_alignment(), alignof(ElementType));
+      if constexpr (std::is_same_v<MemorySpace, HostSpace>) {
+        if (alignment <= MEMORY_ALIGNMENT) alignment = 1;
+      }
+    }
+  }
+  constexpr auto max_size = std::numeric_limits<size_t>::max();
+  if (required_span_size > (max_size - sizeof(SharedAllocationHeader) -
+                            (alignment - 1) - align_mask) /
+                               sizeof(ElementType))
+    throw_bad_alloc(MemorySpace::name(), max_size, label);
   const std::size_t alloc_size =
       (required_span_size * sizeof(ElementType) + align_mask) & ~align_mask;
 
-  auto* record =
-      exec_space
-          ? record_type::allocate(*exec_space, memory_space, std::string{label},
-                                  alloc_size)
-          : record_type::allocate(memory_space, std::string{label}, alloc_size);
+  const SharedAllocationLayout layout{alloc_size, alignment};
+  auto* record = exec_space ? record_type::allocate(*exec_space, memory_space,
+                                                    std::string{label}, layout)
+                            : record_type::allocate(memory_space,
+                                                    std::string{label}, layout);
 
   auto ptr = static_cast<ElementType*>(record->data());
 

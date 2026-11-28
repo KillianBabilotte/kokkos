@@ -13,6 +13,7 @@ export {
   // execution/memory spaces
   namespace Impl {
   using ::Kokkos::Impl::ExecutionSpaceTag;
+  using ::Kokkos::Impl::cache_line_alignment;
   using ::Kokkos::Impl::make_shared_allocation_record;
   using ::Kokkos::Impl::MemorySpaceAccess;
   }  // namespace Impl

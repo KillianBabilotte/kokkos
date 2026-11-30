@@ -265,3 +265,27 @@ TEST(TEST_CATEGORY, view_managed_alignment_rolls_back_on_exception) {
   test.template operator()<64>();
   test.template operator()<512>();
 }
+
+TEST(TEST_CATEGORY, view_explicit_alignment_on_execution_space) {
+  constexpr std::size_t alignment = 4096;
+  using View                      = Kokkos::View<int*, TEST_EXECSPACE,
+                            Kokkos::MemoryTraits<Kokkos::Aligned, alignment>>;
+  TEST_EXECSPACE exec;
+  View view(Kokkos::view_alloc(exec, Kokkos::WithoutInitializing,
+                               "backend aligned view"),
+            9);
+  ASSERT_EQ(reinterpret_cast<std::uintptr_t>(view.data()) % alignment, 0u);
+  Kokkos::parallel_for(
+      "write backend aligned view", Kokkos::RangePolicy(exec, 0, 9),
+      KOKKOS_LAMBDA(int i) { view(i) = i + 1; });
+  exec.fence();
+
+  auto slice = Kokkos::subview(view, Kokkos::pair{1, 5});
+  view       = View{};
+  auto host  = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace{}, slice);
+  for (int i = 0; i < 4; ++i) EXPECT_EQ(host(i), i + 2);
+
+  View empty("empty backend aligned view", 0);
+  EXPECT_EQ(empty.size(), 0u);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(empty.data()) % alignment, 0u);
+}

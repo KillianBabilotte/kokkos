@@ -349,6 +349,17 @@ class HostInaccessibleSharedAllocationRecordCommon
  protected:
   using record_base_t::record_base_t;
 
+  HostInaccessibleSharedAllocationRecordCommon(
+      DeferredAllocation, const MemorySpace& space, const std::string& label,
+      size_t size, record_base_t::function_type dealloc)
+      : record_base_t(
+#ifdef KOKKOS_ENABLE_DEBUG
+            &s_root_record,
+#endif
+            sizeof(SharedAllocationHeader) + size, dealloc, label),
+        m_space(space) {
+  }
+
   MemorySpace m_space;
 
 #ifdef KOKKOS_ENABLE_DEBUG
@@ -539,11 +550,18 @@ class SharedAllocationRecord
   static void deallocate_aligned(SharedAllocationRecord<void, void>* record) {
     auto* ptr = static_cast<SharedAllocationRecord*>(record);
     ptr->m_destroy.destroy_shared_allocation();
-    auto* base =
-        reinterpret_cast<char*>(ptr->m_alloc_ptr) - aligned_prefix<Alignment>;
-    Kokkos::fence("Kokkos::HostSpace::impl_deallocate before free");
-    ptr->m_space.impl_deallocate_aligned(ptr->m_label.c_str(), base,
-                                         ptr->size(), Alignment);
+    if constexpr (std::is_same_v<MemorySpace, Kokkos::HostSpace>) {
+      auto* base =
+          reinterpret_cast<char*>(ptr->m_alloc_ptr) - aligned_prefix<Alignment>;
+      Kokkos::fence("Kokkos::HostSpace::impl_deallocate before free");
+      ptr->m_space.impl_deallocate_aligned(ptr->m_label.c_str(), base,
+                                           ptr->size(), Alignment);
+    } else {
+      ptr->m_space.deallocate(
+          ptr->m_label.c_str(), ptr->m_destroy.raw_allocation,
+          ptr->size() + sizeof(SharedAllocationHeader) + (Alignment - 1),
+          ptr->size());
+    }
     // The common destructor handles ordinary allocations and accepts null.
     ptr->m_alloc_ptr = nullptr;
     delete ptr;
@@ -585,6 +603,57 @@ class SharedAllocationRecord
         block.get() + aligned_prefix<Alignment>);
     initialize(*record, static_cast<void*>(header + 1));
     fill_host_accessible_header_info(record.get(), *header, label);
+    record->attach_header(header);
+    block.release();
+    return record.release();
+  }
+
+  template <size_t Alignment, class ExecutionSpace, class Initialize>
+  static SharedAllocationRecord* allocate_overaligned(
+      const MemorySpace& space, const std::string& label, size_t size,
+      const ExecutionSpace* exec, Initialize initialize) {
+    constexpr size_t overhead =
+        sizeof(SharedAllocationHeader) + (Alignment - 1);
+    constexpr size_t max_size = std::numeric_limits<size_t>::max();
+    if (size > max_size - overhead)
+      throw_bad_alloc(MemorySpace::name(), max_size, label);
+    const size_t allocation_size = size + overhead;
+    // Keep the staging buffer alive through any rollback fence.
+    SharedAllocationHeader host_header;
+    auto free_block = [&](void* base) {
+      Kokkos::fence("Kokkos::View: rollback aligned allocation");
+      space.deallocate(label.c_str(), base, allocation_size, size);
+    };
+    std::unique_ptr<void, decltype(free_block)> block(
+        exec ? space.allocate(*exec, label.c_str(), allocation_size, size)
+             : space.allocate(label.c_str(), allocation_size, size),
+        free_block);
+
+    std::unique_ptr<SharedAllocationRecord> record(new SharedAllocationRecord(
+        space, label, size, std::integral_constant<size_t, Alignment>{}));
+    auto* raw = static_cast<char*>(block.get());
+    const auto start =
+        reinterpret_cast<uintptr_t>(raw + sizeof(SharedAllocationHeader));
+    const auto padding = -start & (Alignment - 1);
+    auto* header = reinterpret_cast<SharedAllocationHeader*>(raw + padding);
+
+    if constexpr (MemorySpaceAccess<HostSpace, MemorySpace>::accessible) {
+      fill_host_accessible_header_info(record.get(), *header, label);
+    } else {
+      fill_host_accessible_header_info(record.get(), host_header, label);
+      auto copy_header = [&](const auto& instance) {
+        Kokkos::Impl::DeepCopy<MemorySpace, HostSpace>(
+            instance, header, &host_header, sizeof(SharedAllocationHeader));
+        instance.fence("Kokkos::View: copy aligned allocation header");
+      };
+      if (exec)
+        copy_header(*exec);
+      else
+        copy_header(typename MemorySpace::execution_space{});
+    }
+
+    initialize(*record, static_cast<void*>(header + 1));
+    record->m_destroy.raw_allocation = block.get();
     record->attach_header(header);
     block.release();
     return record.release();

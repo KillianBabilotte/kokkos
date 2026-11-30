@@ -225,6 +225,13 @@ struct ViewValueFunctorSequentialHostInit {
   }
 };
 
+// A backend allocator may return a base with less alignment than requested.
+// Only records using that path store the original pointer for deallocation.
+template <class Functor>
+struct ViewValueFunctorWithRawAllocation : Functor {
+  void* raw_allocation = nullptr;
+};
+
 template <class ElementType, class MemorySpace, class ExecutionSpace,
           bool Initialize, bool SequentialInit, size_t Alignment = 0>
 Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
@@ -241,17 +248,17 @@ Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
       SequentialInit,
       ViewValueFunctorSequentialHostInit<device_type, ElementType>,
       ViewValueFunctor<device_type, ElementType>>;
+  using record_functor_type = std::conditional_t<
+      Alignment != 0 && !std::is_same_v<MemorySpace, HostSpace>,
+      ViewValueFunctorWithRawAllocation<functor_type>, functor_type>;
   using record_type =
-      Kokkos::Impl::SharedAllocationRecord<MemorySpace, functor_type>;
+      Kokkos::Impl::SharedAllocationRecord<MemorySpace, record_functor_type>;
 
   /* Force alignment of allocations on on 8 byte boundaries even for
    * element types smaller than 8 bytes */
   static constexpr std::size_t align_mask = 0x7;
 
   if constexpr (Alignment != 0) {
-    static_assert(
-        std::is_same_v<MemorySpace, HostSpace>,
-        "Explicitly aligned managed View allocations require HostSpace");
     constexpr size_t max_size = std::numeric_limits<size_t>::max();
     if (required_span_size >
         (max_size - sizeof(SharedAllocationHeader) - align_mask) /
@@ -272,7 +279,7 @@ Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
                    : functor_type(ptr, required_span_size, std::string{label});
     if constexpr (Initialize) {
       if (alloc_size != 0) {
-        record.m_destroy = std::move(functor);
+        static_cast<functor_type&>(record.m_destroy) = std::move(functor);
         record.m_destroy.construct_shared_allocation();
       }
     }
@@ -284,10 +291,14 @@ Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
     constexpr size_t allocation_alignment =
         required_alignment > MEMORY_ALIGNMENT ? required_alignment
                                               : MEMORY_ALIGNMENT;
-    // HostSpace allocation is synchronous. The execution space still
-    // controls construction and destruction of the elements.
-    return record_type::template allocate_aligned<allocation_alignment>(
-        memory_space, std::string{label}, alloc_size, initialize);
+    if constexpr (std::is_same_v<MemorySpace, HostSpace>) {
+      return record_type::template allocate_aligned<allocation_alignment>(
+          memory_space, std::string{label}, alloc_size, initialize);
+    } else {
+      return record_type::template allocate_overaligned<allocation_alignment>(
+          memory_space, std::string{label}, alloc_size,
+          exec_space ? &*exec_space : nullptr, initialize);
+    }
   } else {
     auto* record = exec_space
                        ? record_type::allocate(*exec_space, memory_space,

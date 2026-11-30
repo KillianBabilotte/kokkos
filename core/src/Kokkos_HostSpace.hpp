@@ -99,6 +99,16 @@ class HostSpace {
                        const Kokkos::Tools::SpaceHandle =
                            Kokkos::Tools::make_space_handle(name())) const;
 
+  void* impl_allocate_aligned(
+      const char* label, size_t allocation_size, size_t reported_size,
+      size_t alignment,
+      Kokkos::Tools::SpaceHandle handle =
+          Kokkos::Tools::make_space_handle(name())) const;
+  void impl_deallocate_aligned(
+      const char* label, void* ptr, size_t reported_size, size_t alignment,
+      Kokkos::Tools::SpaceHandle handle =
+          Kokkos::Tools::make_space_handle(name())) const;
+
   /**\brief Return Name of the MemorySpace */
   static constexpr const char* name() { return m_name; }
 

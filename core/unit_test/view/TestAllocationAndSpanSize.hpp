@@ -9,6 +9,9 @@ import kokkos.core_impl;
 #include <Kokkos_Core.hpp>
 #endif
 
+#include <cstdint>
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 template <class ViewT, std::integral... Sizes>
@@ -149,3 +152,116 @@ TEST(TEST_CATEGORY_DEATH, view_explicit_memory_alignment_rejects_bad_pointer) {
                "pointer does not satisfy MemoryTraits alignment");
 }
 #endif
+
+TEST(TEST_CATEGORY, view_managed_explicit_memory_alignment) {
+  using Traits    = Kokkos::MemoryTraits<Kokkos::Aligned, 512>;
+  using View      = Kokkos::View<int*, Kokkos::HostSpace, Traits>;
+  using PlainView = Kokkos::View<int*, Kokkos::HostSpace>;
+  static_assert(sizeof(View) == sizeof(PlainView));
+  static_assert(!std::is_constructible_v<View, PlainView>);
+
+  View view(Kokkos::view_alloc(Kokkos::DefaultHostExecutionSpace{},
+                               "explicitly aligned owner"),
+            7);
+  Kokkos::fence();
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(view.data()) % Traits::alignment,
+            0u);
+  EXPECT_EQ(view.span(), 7u);
+  EXPECT_EQ(view.label(), "explicitly aligned owner");
+  EXPECT_EQ(view(1), 0);
+
+  Kokkos::deep_copy(view, 4);
+  Kokkos::resize(view, 12);
+  View::const_type read_only = view;
+  EXPECT_EQ(
+      reinterpret_cast<std::uintptr_t>(read_only.data()) % Traits::alignment,
+      0u);
+  EXPECT_EQ(read_only(1), 4);
+
+  using BorrowedTraits =
+      Kokkos::MemoryTraits<Kokkos::Unmanaged | Kokkos::Aligned, 512>;
+  Kokkos::View<const int*, Kokkos::HostSpace, BorrowedTraits> borrowed =
+      read_only;
+  EXPECT_EQ(borrowed.data(), view.data());
+
+  auto slice = Kokkos::subview(read_only, Kokkos::pair{1, 5});
+  static_assert(!decltype(slice)::memory_traits::is_aligned);
+  static_assert(!decltype(slice)::memory_traits::is_unmanaged);
+  EXPECT_EQ(slice.data(), view.data() + 1);
+  view      = View{};
+  read_only = View::const_type{};
+  EXPECT_EQ(slice.use_count(), 1);
+  EXPECT_EQ(slice(0), 4);
+
+  using NativeAlignmentView =
+      Kokkos::View<int*, Kokkos::HostSpace,
+                   Kokkos::MemoryTraits<Kokkos::Aligned, 64>>;
+  NativeAlignmentView native("native alignment", 1);
+  EXPECT_EQ(reinterpret_cast<std::uintptr_t>(native.data()) % 64u, 0u);
+
+  View empty("empty aligned owner", 0);
+  EXPECT_EQ(empty.size(), 0u);
+}
+
+TEST(TEST_CATEGORY, view_managed_explicit_alignment_element_lifetime) {
+  struct Value {
+    Value* initialized_at = this;
+    int* destructions     = nullptr;
+    ~Value() {
+      if (destructions) ++*destructions;
+    }
+  };
+  using View       = Kokkos::View<Value*, Kokkos::HostSpace,
+                            Kokkos::MemoryTraits<Kokkos::Aligned, 512>>;
+  int destructions = 0;
+  {
+    View view(Kokkos::view_alloc(Kokkos::SequentialHostInit, "aligned values"),
+              3);
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_EQ(view(i).initialized_at, &view(i));
+      view(i).destructions = &destructions;
+    }
+  }
+  EXPECT_EQ(destructions, 3);
+}
+
+TEST(TEST_CATEGORY, view_managed_alignment_rolls_back_on_exception) {
+  static int attempts;
+  static int destroyed[4];
+  static int destruction_count;
+  static int fail_at;
+
+  struct Value {
+    int index = attempts++;
+    Value() {
+      if (index == fail_at) throw std::runtime_error("element construction");
+    }
+    ~Value() { destroyed[destruction_count++] = index; }
+  };
+
+  auto test = []<std::size_t Alignment> {
+    using View = Kokkos::View<Value*, Kokkos::HostSpace,
+                              Kokkos::MemoryTraits<Kokkos::Aligned, Alignment>>;
+    auto props =
+        Kokkos::view_alloc(Kokkos::SequentialHostInit, "aligned values");
+    attempts = destruction_count = 0;
+    fail_at                      = 2;
+    EXPECT_THROW((View(props, 4)), std::runtime_error);
+    EXPECT_EQ(attempts, 3);
+    ASSERT_EQ(destruction_count, 2);
+    EXPECT_EQ(destroyed[0], 1);
+    EXPECT_EQ(destroyed[1], 0);
+
+    attempts = destruction_count = 0;
+    fail_at                      = -1;
+    {
+      View view(props, 4);
+      EXPECT_EQ(reinterpret_cast<std::uintptr_t>(view.data()) % Alignment, 0u);
+      EXPECT_EQ(view(3).index, 3);
+    }
+    EXPECT_EQ(destruction_count, 4);
+  };
+
+  test.template operator()<64>();
+  test.template operator()<512>();
+}

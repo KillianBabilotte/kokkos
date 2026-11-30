@@ -435,7 +435,11 @@ class ReferenceCountedAccessor {
     using mt = decltype(nested_accessor_type::impl_memory_traits());
     // we need to add Managed, which means we need to remove Unmanaged but
     // maintain all others
-    return MemoryTraits<mt::impl_value & ~Kokkos::Unmanaged>{};
+    if constexpr (requires { mt::alignment; }) {
+      return MemoryTraits<mt::impl_value & ~Kokkos::Unmanaged, mt::alignment>{};
+    } else {
+      return MemoryTraits<mt::impl_value & ~Kokkos::Unmanaged>{};
+    }
   }
 
   KOKKOS_DEFAULTED_FUNCTION
@@ -462,9 +466,11 @@ class ReferenceCountedAccessor {
   KOKKOS_FUNCTION constexpr ReferenceCountedAccessor(
       const ReferenceCountedAccessor<OtherSpace, OtherNestedAccessor>&) {}
 
-  template <class OtherElementType,
-            class = std::enable_if_t<std::is_convertible_v<
-                OtherElementType (*)[], element_type (*)[]>>>
+  template <class OtherElementType>
+    requires(
+        std::is_convertible_v<OtherElementType (*)[], element_type (*)[]> &&
+        std::is_constructible_v<NestedAccessor,
+                                const default_accessor<OtherElementType>&>)
   KOKKOS_FUNCTION constexpr ReferenceCountedAccessor(
       const default_accessor<OtherElementType>&) {}
 
@@ -553,6 +559,12 @@ class AlignedDataHandle {
       AlignedDataHandle<OtherElementType, OtherAlignment> other)
       : m_ptr(other.get()) {}
 
+  template <class OtherElementType, class Space>
+    requires(std::is_convertible_v<OtherElementType (*)[], ElementType (*)[]>)
+  KOKKOS_FUNCTION explicit AlignedDataHandle(
+      const ReferenceCountedDataHandle<OtherElementType, Space>& handle)
+      : AlignedDataHandle(handle.get()) {}
+
   KOKKOS_FUNCTION constexpr ElementType* get() const noexcept { return m_ptr; }
   KOKKOS_FUNCTION constexpr operator ElementType*() const noexcept {
     return get();
@@ -618,7 +630,8 @@ struct ViewArgsToAccessor {
 
   KOKKOS_FUNCTION
   constexpr static auto impl_type()
-    requires(!MemTraits::is_unmanaged && !MemTraits::is_atomic)
+    requires(alignment == 0 && !MemTraits::is_unmanaged &&
+             !MemTraits::is_atomic)
   {
     return std::type_identity<
         CheckedReferenceCountedAccessor<ElementType, memory_space>>();
@@ -626,7 +639,7 @@ struct ViewArgsToAccessor {
 
   KOKKOS_FUNCTION
   constexpr static auto impl_type()
-    requires(!MemTraits::is_unmanaged && MemTraits::is_atomic)
+    requires(alignment == 0 && !MemTraits::is_unmanaged && MemTraits::is_atomic)
   {
     return std::type_identity<CheckedReferenceCountedRelaxedAtomicAccessor<
         ElementType, memory_space>>();
@@ -634,14 +647,17 @@ struct ViewArgsToAccessor {
 
   KOKKOS_FUNCTION
   constexpr static auto impl_type()
-    requires(alignment != 0 && MemTraits::is_unmanaged)
+    requires(alignment != 0)
   {
     using nested_accessor =
         std::conditional_t<MemTraits::is_atomic,
                            AtomicAccessorRelaxed<ElementType>,
                            default_accessor<ElementType>>;
-    return std::type_identity<SpaceAwareAccessor<
-        memory_space, AlignedAccessor<nested_accessor, MemTraits>>>();
+    using aligned_accessor = AlignedAccessor<nested_accessor, MemTraits>;
+    using accessor         = std::conditional_t<
+        MemTraits::is_unmanaged, aligned_accessor,
+        ReferenceCountedAccessor<memory_space, aligned_accessor>>;
+    return std::type_identity<SpaceAwareAccessor<memory_space, accessor>>();
   }
 
   KOKKOS_FUNCTION

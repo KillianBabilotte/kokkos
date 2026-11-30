@@ -145,7 +145,24 @@ SharedAllocationRecord<void, void>::SharedAllocationRecord(
     SharedAllocationHeader* arg_alloc_ptr, size_t arg_alloc_size,
     SharedAllocationRecord<void, void>::function_type arg_dealloc,
     const std::string& label)
-    : m_alloc_ptr(arg_alloc_ptr),
+    : SharedAllocationRecord(
+#ifdef KOKKOS_ENABLE_DEBUG
+          arg_root,
+#endif
+          arg_alloc_size, arg_dealloc, label) {
+  if (arg_alloc_ptr == nullptr) {
+    Kokkos::abort(
+        "Kokkos::Impl::SharedAllocationRecord given nullptr allocation");
+  }
+  attach_header(arg_alloc_ptr);
+}
+
+SharedAllocationRecord<void, void>::SharedAllocationRecord(
+#ifdef KOKKOS_ENABLE_DEBUG
+    SharedAllocationRecord* arg_root,
+#endif
+    size_t arg_alloc_size, function_type arg_dealloc, const std::string& label)
+    : m_alloc_ptr(nullptr),
       m_alloc_size(arg_alloc_size),
       m_dealloc(arg_dealloc)
 #ifdef KOKKOS_ENABLE_DEBUG
@@ -157,36 +174,35 @@ SharedAllocationRecord<void, void>::SharedAllocationRecord(
       ,
       m_count(0),
       m_label(label) {
-  if (nullptr != arg_alloc_ptr) {
+}
+
+void SharedAllocationRecord<void, void>::attach_header(
+    SharedAllocationHeader* header) noexcept {
+  m_alloc_ptr = header;
 #ifdef KOKKOS_ENABLE_DEBUG
-    // Insert into the root double-linked list for tracking
-    //
-    // before:  arg_root->m_next == next ; next->m_prev == arg_root
-    // after:   arg_root->m_next == this ; this->m_prev == arg_root ;
-    //              this->m_next == next ; next->m_prev == this
+  // Insert into the root double-linked list for tracking
+  //
+  // before:  arg_root->m_next == next ; next->m_prev == arg_root
+  // after:   arg_root->m_next == this ; this->m_prev == arg_root ;
+  //              this->m_next == next ; next->m_prev == this
 
-    m_prev                                        = m_root;
-    static constexpr SharedAllocationRecord* zero = nullptr;
+  m_prev                                        = m_root;
+  static constexpr SharedAllocationRecord* zero = nullptr;
 
-    // Read root->m_next and lock by setting to nullptr
-    while ((m_next = Kokkos::atomic_exchange(&m_root->m_next, zero)) == nullptr)
-      ;
+  // Read root->m_next and lock by setting to nullptr
+  while ((m_next = Kokkos::atomic_exchange(&m_root->m_next, zero)) == nullptr)
+    ;
 
-    m_next->m_prev = this;
+  m_next->m_prev = this;
 
-    // memory fence before completing insertion into linked list
-    Kokkos::memory_fence();
+  // memory fence before completing insertion into linked list
+  Kokkos::memory_fence();
 
-    if (nullptr != Kokkos::atomic_exchange(&m_root->m_next, this)) {
-      Kokkos::abort(
-          "Kokkos::Impl::SharedAllocationRecord failed locking/unlocking");
-    }
-#endif
-
-  } else {
+  if (nullptr != Kokkos::atomic_exchange(&m_root->m_next, this)) {
     Kokkos::abort(
-        "Kokkos::Impl::SharedAllocationRecord given nullptr allocation");
+        "Kokkos::Impl::SharedAllocationRecord failed locking/unlocking");
   }
+#endif
 }
 
 void SharedAllocationRecord<void, void>::increment(

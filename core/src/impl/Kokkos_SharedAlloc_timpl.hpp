@@ -21,9 +21,10 @@ namespace Impl {
 // NOLINTBEGIN(bugprone-exception-escape)
 template <class MemorySpace>
 SharedAllocationRecordCommon<MemorySpace>::~SharedAllocationRecordCommon() {
-  auto alloc_ptr  = SharedAllocationRecord<void, void>::m_alloc_ptr;
-  auto alloc_size = SharedAllocationRecord<void, void>::m_alloc_size;
-  auto label      = SharedAllocationRecord<void, void>::m_label;
+  auto alloc_ptr = SharedAllocationRecord<void, void>::m_alloc_ptr;
+  if (!alloc_ptr) return;
+  auto alloc_size   = SharedAllocationRecord<void, void>::m_alloc_size;
+  const auto& label = SharedAllocationRecord<void, void>::m_label;
   m_space.deallocate(label.c_str(), alloc_ptr, alloc_size,
                      alloc_size - sizeof(SharedAllocationHeader));
 }

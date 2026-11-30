@@ -11,6 +11,7 @@ static_assert(false,
 #define KOKKOS_VIEW_ALLOC_HPP
 
 #include <cstring>
+#include <limits>
 #include <new>
 #include <type_traits>
 #include <string>
@@ -199,8 +200,16 @@ struct ViewValueFunctorSequentialHostInit {
       // value-initialization is equivalent to filling with zeros
       std::memset(static_cast<void*>(ptr), 0, n * sizeof(ValueType));
     } else {
-      for (size_t i = 0; i < n; ++i) {
-        new (ptr + i) ValueType();
+      size_t constructed = 0;
+      try {
+        for (; constructed < n; ++constructed) {
+          new (ptr + constructed) ValueType();
+        }
+      } catch (...) {
+        if constexpr (!std::is_trivially_destructible_v<ValueType>) {
+          while (constructed > 0) (ptr + --constructed)->~ValueType();
+        }
+        throw;
       }
     }
   }
@@ -217,12 +226,13 @@ struct ViewValueFunctorSequentialHostInit {
 };
 
 template <class ElementType, class MemorySpace, class ExecutionSpace,
-          bool Initialize, bool SequentialInit>
+          bool Initialize, bool SequentialInit, size_t Alignment = 0>
 Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
     const size_t& required_span_size, std::string_view label,
     const MemorySpace& memory_space,
     const std::optional<ExecutionSpace> exec_space,
-    std::bool_constant<Initialize>, std::bool_constant<SequentialInit>) {
+    std::bool_constant<Initialize>, std::bool_constant<SequentialInit>,
+    std::integral_constant<size_t, Alignment> = {}) {
   static_assert(SpaceAccessibility<ExecutionSpace, MemorySpace>::accessible);
 
   // Use this for constructing and destroying the view
@@ -238,39 +248,67 @@ Kokkos::Impl::SharedAllocationRecord<void, void>* make_shared_allocation_record(
    * element types smaller than 8 bytes */
   static constexpr std::size_t align_mask = 0x7;
 
+  if constexpr (Alignment != 0) {
+    static_assert(
+        std::is_same_v<MemorySpace, HostSpace>,
+        "Explicitly aligned managed View allocations require HostSpace");
+    constexpr size_t max_size = std::numeric_limits<size_t>::max();
+    if (required_span_size >
+        (max_size - sizeof(SharedAllocationHeader) - align_mask) /
+            sizeof(ElementType))
+      throw_bad_alloc(MemorySpace::name(), max_size, label);
+  }
+
   // Calculate the total size of the memory, in bytes, and make sure it is
   // byte-aligned
   const std::size_t alloc_size =
       (required_span_size * sizeof(ElementType) + align_mask) & ~align_mask;
 
-  auto* record =
-      exec_space
-          ? record_type::allocate(*exec_space, memory_space, std::string{label},
-                                  alloc_size)
-          : record_type::allocate(memory_space, std::string{label}, alloc_size);
-
-  auto ptr = static_cast<ElementType*>(record->data());
-
-  auto functor =
-      exec_space ? functor_type(*exec_space, ptr, required_span_size,
-                                std::string{label})
-                 : functor_type(ptr, required_span_size, std::string{label});
-
-  //  Only initialize if the allocation is non-zero.
-  //  May be zero if one of the dimensions is zero.
-  if constexpr (Initialize) {
-    if (alloc_size) {
-      // Assume destruction is only required when construction is requested.
-      // The ViewValueFunctor has both value construction and destruction
-      // operators.
-      record->m_destroy = std::move(functor);
-
-      // Construct values
-      record->m_destroy.construct_shared_allocation();
+  auto initialize = [&](record_type& record, void* data) {
+    auto* ptr = static_cast<ElementType*>(data);
+    auto functor =
+        exec_space ? functor_type(*exec_space, ptr, required_span_size,
+                                  std::string{label})
+                   : functor_type(ptr, required_span_size, std::string{label});
+    if constexpr (Initialize) {
+      if (alloc_size != 0) {
+        record.m_destroy = std::move(functor);
+        record.m_destroy.construct_shared_allocation();
+      }
     }
-  }
+  };
 
-  return record;
+  if constexpr (Alignment != 0) {
+    constexpr size_t required_alignment =
+        Alignment > alignof(ElementType) ? Alignment : alignof(ElementType);
+    constexpr size_t allocation_alignment =
+        required_alignment > MEMORY_ALIGNMENT ? required_alignment
+                                              : MEMORY_ALIGNMENT;
+    // HostSpace allocation is synchronous. The execution space still
+    // controls construction and destruction of the elements.
+    return record_type::template allocate_aligned<allocation_alignment>(
+        memory_space, std::string{label}, alloc_size, initialize);
+  } else {
+    auto* record = exec_space
+                       ? record_type::allocate(*exec_space, memory_space,
+                                               std::string{label}, alloc_size)
+                       : record_type::allocate(memory_space, std::string{label},
+                                               alloc_size);
+    if constexpr (Initialize && SequentialInit) {
+      try {
+        initialize(*record, record->data());
+      } catch (...) {
+        // The sequential initializer already destroyed the constructed prefix.
+        record->m_destroy.n = 0;
+        record_type::increment(record);
+        record_type::decrement(record);
+        throw;
+      }
+    } else {
+      initialize(*record, record->data());
+    }
+    return record;
+  }
 }
 
 }  // namespace Kokkos::Impl

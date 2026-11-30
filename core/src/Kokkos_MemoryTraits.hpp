@@ -34,8 +34,9 @@ enum MemoryTraitsFlags {
   Aligned      = 0x10
 };
 
-// Alignment is an optional guarantee, in bytes, for a pointer supplied
-// to an unmanaged View. Zero preserves the behavior of the original flags.
+// Alignment is an optional guarantee in bytes. For an unmanaged View the
+// caller supplies an aligned pointer. Managed View allocations with explicit
+// alignment use HostSpace. Zero selects the original behavior.
 template <unsigned T = 0, std::size_t Alignment = 0>
 struct MemoryTraits {
   //! Tag this class as a kokkos memory traits:
@@ -55,10 +56,9 @@ struct MemoryTraits {
   static constexpr bool is_aligned =
       (unsigned(0) != (T & unsigned(Kokkos::Aligned)));
 
-  static_assert(Alignment == 0 ||
-                    (is_aligned && is_unmanaged && has_single_bit(Alignment)),
+  static_assert(Alignment == 0 || (is_aligned && has_single_bit(Alignment)),
                 "Explicit View alignment must be a power of two and requires "
-                "the Aligned and Unmanaged memory traits");
+                "the Aligned memory trait");
 };
 
 }  // namespace Kokkos

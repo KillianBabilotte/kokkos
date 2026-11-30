@@ -74,6 +74,14 @@ TEST(TEST_CATEGORY, view_required_span_size) {
 
 namespace {
 
+template <class View>
+struct WriteAlignedView {
+  View view;
+  int offset;
+
+  KOKKOS_FUNCTION void operator()(int i) const { view(i) = i + offset; }
+};
+
 using ExplicitAlignmentTraits =
     Kokkos::MemoryTraits<Kokkos::Unmanaged | Kokkos::Aligned, 128>;
 using ExplicitAlignmentView =
@@ -96,9 +104,8 @@ TEST(TEST_CATEGORY, view_explicit_memory_alignment) {
       std::is_same_v<typename TEST_EXECSPACE::memory_space, Kokkos::HostSpace>,
       TEST_EXECSPACE, Kokkos::DefaultHostExecutionSpace>;
   ExecutionSpace exec;
-  Kokkos::parallel_for(
-      "explicit alignment", Kokkos::RangePolicy(exec, 0, 8),
-      KOKKOS_LAMBDA(int i) { view(i) = i; });
+  Kokkos::parallel_for("explicit alignment", Kokkos::RangePolicy(exec, 0, 8),
+                       WriteAlignedView{view, 0});
   exec.fence();
 
   ExplicitAlignmentView::const_type read_only = view;
@@ -239,7 +246,8 @@ TEST(TEST_CATEGORY, view_managed_alignment_rolls_back_on_exception) {
     ~Value() { destroyed[destruction_count++] = index; }
   };
 
-  auto test = []<std::size_t Alignment> {
+  auto test = []<std::size_t Alignment>(
+                  std::integral_constant<std::size_t, Alignment>) {
     using View = Kokkos::View<Value*, Kokkos::HostSpace,
                               Kokkos::MemoryTraits<Kokkos::Aligned, Alignment>>;
     auto props =
@@ -262,8 +270,8 @@ TEST(TEST_CATEGORY, view_managed_alignment_rolls_back_on_exception) {
     EXPECT_EQ(destruction_count, 4);
   };
 
-  test.template operator()<64>();
-  test.template operator()<512>();
+  test(std::integral_constant<std::size_t, 64>{});
+  test(std::integral_constant<std::size_t, 512>{});
 }
 
 TEST(TEST_CATEGORY, view_explicit_alignment_on_execution_space) {
@@ -275,9 +283,9 @@ TEST(TEST_CATEGORY, view_explicit_alignment_on_execution_space) {
                                "backend aligned view"),
             9);
   ASSERT_EQ(reinterpret_cast<std::uintptr_t>(view.data()) % alignment, 0u);
-  Kokkos::parallel_for(
-      "write backend aligned view", Kokkos::RangePolicy(exec, 0, 9),
-      KOKKOS_LAMBDA(int i) { view(i) = i + 1; });
+  Kokkos::parallel_for("write backend aligned view",
+                       Kokkos::RangePolicy(exec, 0, 9),
+                       WriteAlignedView{view, 1});
   exec.fence();
 
   auto slice = Kokkos::subview(view, Kokkos::pair{1, 5});

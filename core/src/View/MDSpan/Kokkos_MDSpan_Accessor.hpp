@@ -566,6 +566,15 @@ class AlignedDataHandle {
       : AlignedDataHandle(handle.get()) {}
 
   KOKKOS_FUNCTION constexpr ElementType* get() const noexcept { return m_ptr; }
+  KOKKOS_FUNCTION constexpr ElementType* get_aligned() const noexcept {
+    auto* ptr = get();
+    KOKKOS_IF_ON_HOST((if (!std::is_constant_evaluated()) {
+      // Some standard libraries reject volatile pointers in assume_aligned.
+      using non_volatile_type = std::remove_volatile_t<ElementType>;
+      ptr = std::assume_aligned<Alignment>(const_cast<non_volatile_type*>(ptr));
+    }))
+    return ptr;
+  }
   KOKKOS_FUNCTION constexpr operator ElementType*() const noexcept {
     return get();
   }
@@ -604,14 +613,7 @@ struct AlignedAccessor : NestedAccessor {
 
   KOKKOS_FUNCTION constexpr reference access(data_handle_type p,
                                              size_t i) const {
-    auto* ptr = p.get();
-    KOKKOS_IF_ON_HOST((if (!std::is_constant_evaluated()) {
-      // Some standard libraries reject volatile pointers in assume_aligned.
-      using non_volatile_type = std::remove_volatile_t<element_type>;
-      ptr                     = std::assume_aligned<MemTraits::alignment>(
-          const_cast<non_volatile_type*>(ptr));
-    }))
-    return NestedAccessor::access(ptr, i);
+    return NestedAccessor::access(p.get_aligned(), i);
   }
 };
 

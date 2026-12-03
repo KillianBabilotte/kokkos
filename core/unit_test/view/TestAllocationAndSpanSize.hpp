@@ -123,7 +123,8 @@ TEST(TEST_CATEGORY, view_managed_explicit_memory_alignment) {
   EXPECT_EQ(slice.use_count(), 1);
   EXPECT_EQ(slice(0), 4);
 
-  View native(Kokkos::view_alloc("native alignment", Kokkos::Alignment<64>{}),
+  View native(Kokkos::view_alloc("native alignment",
+                                 Kokkos::Alignment<std::size_t{64}>{}),
               1);
   EXPECT_EQ(reinterpret_cast<std::uintptr_t>(native.data()) % 64u, 0u);
 
@@ -143,8 +144,10 @@ TEST(TEST_CATEGORY, view_managed_explicit_alignment_element_lifetime) {
   using View       = Kokkos::View<Value*, Kokkos::HostSpace>;
   int destructions = 0;
   {
+    // Some NVCC versions emit an invalid cast for implicit conversions of
+    // non-type template arguments in the generated C++.
     View view(Kokkos::view_alloc(Kokkos::SequentialHostInit, "aligned values",
-                                 Kokkos::Alignment<512>{}),
+                                 Kokkos::Alignment<std::size_t{512}>{}),
               3);
     for (int i = 0; i < 3; ++i) {
       EXPECT_EQ(view(i).initialized_at, &view(i));
@@ -192,8 +195,8 @@ TEST(TEST_CATEGORY, view_managed_alignment_rolls_back_on_exception) {
     EXPECT_EQ(destruction_count, 4);
   };
 
-  test(std::integral_constant<std::size_t, 64>{});
-  test(std::integral_constant<std::size_t, 512>{});
+  test(std::integral_constant<std::size_t, std::size_t{64}>{});
+  test(std::integral_constant<std::size_t, std::size_t{512}>{});
 }
 
 TEST(TEST_CATEGORY, view_explicit_alignment_on_execution_space) {

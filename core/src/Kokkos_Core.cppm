@@ -91,6 +91,7 @@ export {
   // View-related
   using ::Kokkos::ALL;
   using ::Kokkos::ALL_t;
+  using ::Kokkos::Alignment;
   using ::Kokkos::AllowPadding;
   using ::Kokkos::common_view_alloc_prop;
   using ::Kokkos::create_mirror;

@@ -5,12 +5,30 @@
 #define KOKKOS_EXPERIMENTAL_IMPL_VIEW_CTOR_PROP_HPP
 
 #include "impl/Kokkos_Traits.hpp"
+#include <Kokkos_BitManipulation.hpp>
+
+#include <cstddef>
 
 //----------------------------------------------------------------------------
 //----------------------------------------------------------------------------
 
 namespace Kokkos {
+
+// Request a minimum alignment, in bytes, for a new View allocation.
+template <std::size_t Bytes>
+struct Alignment {
+  static_assert(Kokkos::has_single_bit(Bytes),
+                "View allocation alignment must be a nonzero power of two");
+};
+
 namespace Impl {
+
+template <class Property>
+struct view_alignment : std::integral_constant<std::size_t, 0> {};
+
+template <std::size_t Bytes>
+struct view_alignment<Alignment<Bytes>>
+    : std::integral_constant<std::size_t, Bytes> {};
 
 struct SequentialHostInit_t {};
 struct WithoutInitializing_t {};
@@ -51,6 +69,9 @@ concept ViewLabel = is_view_label_v<T>;
 
 template <typename>
 struct is_view_ctor_property : public std::false_type {};
+
+template <std::size_t Bytes>
+struct is_view_ctor_property<Alignment<Bytes>> : public std::true_type {};
 
 template <>
 struct is_view_ctor_property<SequentialHostInit_t> : public std::true_type {};
@@ -105,7 +126,8 @@ struct ViewCtorProp<void, CommonViewAllocProp<T>> {
 template <typename P>
 struct ViewCtorProp<std::enable_if_t<std::is_same_v<P, AllowPadding_t> ||
                                      std::is_same_v<P, WithoutInitializing_t> ||
-                                     std::is_same_v<P, SequentialHostInit_t>>,
+                                     std::is_same_v<P, SequentialHostInit_t> ||
+                                     view_alignment<P>::value != 0>,
                     P> {
   ViewCtorProp() = default;
 
@@ -228,6 +250,13 @@ struct ViewCtorProp : public ViewCtorProp<void, P>... {
       Kokkos::Impl::has_type<SequentialHostInit_t, P...>::value;
   static constexpr bool has_accessor_arg =
       Kokkos::Impl::has_type<AccessorArg_t, P...>::value;
+  static constexpr std::size_t alignment =
+      (std::size_t{0} | ... | view_alignment<P>::value);
+  static_assert((0u + ... + (view_alignment<P>::value != 0)) <= 1,
+                "Specify at most one View allocation alignment");
+  static_assert(!has_pointer || alignment == 0,
+                "Alignment requires a new View allocation");
+
   static_assert(initialize || !sequential_host_init,
                 "Incompatible WithoutInitializing and SequentialHostInit view "
                 "alloc properties");
@@ -455,8 +484,12 @@ inline constexpr Kokkos::Impl::AllowPadding_t AllowPadding{};
  *    2) memory space instance of the View::memory_space type
  *    3) execution space instance compatible with the View::memory_space
  *    4) Kokkos::WithoutInitializing to bypass initialization
- *    4) Kokkos::AllowPadding to allow allocation to pad dimensions for memory
+ *    5) Kokkos::AllowPadding to allow allocation to pad dimensions for memory
  * alignment
+ *    6) Kokkos::Alignment<Bytes> to align the first element in a new allocation
+ *
+ *  Alignment is an allocation property. Pass it again when an operation
+ *  such as resize or create_mirror creates a new allocation.
  */
 template <class... Args>
 auto view_alloc(Args &&...args) {

@@ -89,6 +89,7 @@ export {
 #endif
 
   // View-related
+  using ::Kokkos::Alignment;
   using ::Kokkos::ALL;
   using ::Kokkos::ALL_t;
   using ::Kokkos::AllowPadding;

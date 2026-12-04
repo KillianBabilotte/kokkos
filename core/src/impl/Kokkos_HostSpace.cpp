@@ -50,14 +50,17 @@ void *HostSpace::impl_allocate(
     const char *arg_label, const size_t arg_alloc_size,
     const size_t arg_reported_size,
     const Kokkos::Tools::SpaceHandle arg_handle) const {
+  return impl_allocate_aligned(arg_label, arg_alloc_size, arg_reported_size,
+                               Impl::MEMORY_ALIGNMENT, arg_handle);
+}
+
+void *HostSpace::impl_allocate_aligned(
+    const char *arg_label, size_t arg_alloc_size, size_t arg_reported_size,
+    size_t alignment, Kokkos::Tools::SpaceHandle arg_handle) const {
   static_assert(sizeof(void *) == sizeof(uintptr_t),
                 "Error sizeof(void*) != sizeof(uintptr_t)");
 
-  static_assert(Kokkos::has_single_bit(Kokkos::Impl::MEMORY_ALIGNMENT),
-                "Memory alignment must be power of two");
-
-  constexpr uintptr_t alignment      = Kokkos::Impl::MEMORY_ALIGNMENT;
-  constexpr uintptr_t alignment_mask = alignment - 1;
+  const uintptr_t alignment_mask = alignment - 1;
 
   void *ptr = nullptr;
 
@@ -107,12 +110,18 @@ void HostSpace::impl_deallocate(
     const char *arg_label, void *const arg_alloc_ptr,
     const size_t /*arg_alloc_size*/, const size_t arg_reported_size,
     const Kokkos::Tools::SpaceHandle arg_handle) const {
+  impl_deallocate_aligned(arg_label, arg_alloc_ptr, arg_reported_size,
+                          Impl::MEMORY_ALIGNMENT, arg_handle);
+}
+
+void HostSpace::impl_deallocate_aligned(
+    const char *arg_label, void *arg_alloc_ptr, size_t arg_reported_size,
+    size_t alignment, Kokkos::Tools::SpaceHandle arg_handle) const {
   if (arg_alloc_ptr) {
     if (Kokkos::Profiling::profileLibraryLoaded()) {
       Kokkos::Profiling::deallocateData(arg_handle, arg_label, arg_alloc_ptr,
                                         arg_reported_size);
     }
-    constexpr uintptr_t alignment = Kokkos::Impl::MEMORY_ALIGNMENT;
     operator delete(arg_alloc_ptr, std::align_val_t(alignment),
                     std::nothrow_t{});
   }

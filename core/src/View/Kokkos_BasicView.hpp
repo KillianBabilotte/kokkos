@@ -365,7 +365,16 @@ class BasicView {
         Impl::with_properties_if_unset(arg_prop, std::string{});
     auto prop_copy = Impl::with_properties_if_unset(
         prop_copy_tmp, memory_space{}, execution_space{});
-    using alloc_prop = decltype(prop_copy);
+    using alloc_prop           = decltype(prop_copy);
+    using memory_traits        = Impl::MemoryTraitsFromAccessor<accessor_type>;
+    constexpr size_t alignment = [] {
+      if constexpr (requires { memory_traits::alignment; }) {
+        return memory_traits::alignment;
+      } else {
+        return size_t{0};
+      }
+    }();
+    using alignment_constant = std::integral_constant<size_t, alignment>;
 
     // get allocation size: may be different from
     // arg_mapping.required_span_size()
@@ -379,7 +388,8 @@ class BasicView {
               std::make_optional(
                   Impl::get_property<Impl::ExecutionSpaceTag>(prop_copy)),
               std::bool_constant<alloc_prop::initialize>(),
-              std::bool_constant<alloc_prop::sequential_host_init>())};
+              std::bool_constant<alloc_prop::sequential_host_init>(),
+              alignment_constant{})};
     } else {
       return data_handle_type{
           Impl::make_shared_allocation_record<storage_value_type>(
@@ -387,7 +397,8 @@ class BasicView {
               Impl::get_property<Impl::MemorySpaceTag>(prop_copy),
               std::optional<execution_space>{},
               std::bool_constant<alloc_prop::initialize>(),
-              std::bool_constant<alloc_prop::sequential_host_init>())};
+              std::bool_constant<alloc_prop::sequential_host_init>(),
+              alignment_constant{})};
     }
   }
 

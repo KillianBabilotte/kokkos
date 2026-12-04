@@ -105,7 +105,7 @@ TEST(TEST_CATEGORY, view_explicit_memory_alignment) {
       TEST_EXECSPACE, Kokkos::DefaultHostExecutionSpace>;
   ExecutionSpace exec;
   Kokkos::parallel_for("explicit alignment", Kokkos::RangePolicy(exec, 0, 8),
-                       WriteAlignedView{view, 0});
+                       WriteAlignedView<decltype(view)>{view, 0});
   exec.fence();
 
   ExplicitAlignmentView::const_type read_only = view;
@@ -214,6 +214,13 @@ TEST(TEST_CATEGORY, view_managed_explicit_alignment_element_lifetime) {
   struct Value {
     Value* initialized_at = this;
     int* destructions     = nullptr;
+
+    Value()                        = default;
+    Value(const Value&)            = delete;
+    Value& operator=(const Value&) = delete;
+    Value(Value&&)                 = delete;
+    Value& operator=(Value&&)      = delete;
+
     ~Value() {
       if (destructions) ++*destructions;
     }
@@ -243,6 +250,11 @@ TEST(TEST_CATEGORY, view_managed_alignment_rolls_back_on_exception) {
     Value() {
       if (index == fail_at) throw std::runtime_error("element construction");
     }
+    Value(const Value&)            = delete;
+    Value& operator=(const Value&) = delete;
+    Value(Value&&)                 = delete;
+    Value& operator=(Value&&)      = delete;
+
     ~Value() { destroyed[destruction_count++] = index; }
   };
 
@@ -285,7 +297,7 @@ TEST(TEST_CATEGORY, view_explicit_alignment_on_execution_space) {
   ASSERT_EQ(reinterpret_cast<std::uintptr_t>(view.data()) % alignment, 0u);
   Kokkos::parallel_for("write backend aligned view",
                        Kokkos::RangePolicy(exec, 0, 9),
-                       WriteAlignedView{view, 1});
+                       WriteAlignedView<decltype(view)>{view, 1});
   exec.fence();
 
   auto slice = Kokkos::subview(view, Kokkos::pair{1, 5});

@@ -129,8 +129,7 @@ TEST(TEST_CATEGORY, view_managed_explicit_memory_alignment) {
   EXPECT_EQ(slice.use_count(), 1);
   EXPECT_EQ(slice(0), 4);
 
-  View native(Kokkos::view_alloc("native alignment",
-                                 native_alignment_property),
+  View native(Kokkos::view_alloc("native alignment", native_alignment_property),
               1);
   EXPECT_EQ(reinterpret_cast<std::uintptr_t>(native.data()) % native_alignment,
             0u);
